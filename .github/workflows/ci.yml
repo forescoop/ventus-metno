@@ -60,9 +60,43 @@ jobs:
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --no-daemon
 
+  open-pr:
+    name: Open PR to dev
+    if: >-
+      github.event_name == 'push' &&
+      github.ref != 'refs/heads/main' &&
+      github.ref != 'refs/heads/dev' &&
+      github.actor != 'dependabot[bot]' &&
+      !contains(github.event.head_commit.message, '[no-merge]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      BRANCH: ${{ github.ref_name }}
+      SHA: ${{ github.sha }}
+    outputs:
+      number: ${{ steps.pr.outputs.number }}
+    steps:
+      - name: Open or update the pull request
+        id: pr
+        run: |
+          pr=$(gh pr list --repo "$REPO" --head "$BRANCH" --base dev --state open --json number --jq '.[0].number // empty')
+          if [ -z "$pr" ]; then
+            title=$(gh api "repos/$REPO/commits/$SHA" --jq '.commit.message | split("\n")[0]')
+            changes=$(gh api "repos/$REPO/compare/dev...$SHA" --jq '[.commits[] | "- " + (.commit.message | split("\n")[0])] | join("\n")')
+            body=$(printf '## Summary\n%s\n\n## Changes\n%s\n\n## Testing\n- [ ] CI passes on `%s`\n- [ ] App still builds with this version (Ventus / Ventus Dev)\n\n## Release\n- [ ] Needs a new tag after merge\n' "$title" "$changes" "${SHA:0:7}")
+            url=$(gh pr create --repo "$REPO" --base dev --head "$BRANCH" --title "$title" --body "$body")
+            pr=${url##*/}
+          fi
+          echo "number=$pr" >> "$GITHUB_OUTPUT"
+
   automerge:
-    name: Open PR to dev and merge
-    needs: [test, android]
+    name: Merge when CI passes
+    needs: [test, android, open-pr]
     if: >-
       github.event_name == 'push' &&
       github.ref != 'refs/heads/main' &&
@@ -80,22 +114,9 @@ jobs:
       BRANCH: ${{ github.ref_name }}
       SHA: ${{ github.sha }}
     steps:
-      - name: Open or update the pull request
-        id: pr
-        run: |
-          pr=$(gh pr list --repo "$REPO" --head "$BRANCH" --base dev --state open --json number --jq '.[0].number // empty')
-          if [ -z "$pr" ]; then
-            title=$(gh api "repos/$REPO/commits/$SHA" --jq '.commit.message | split("\n")[0]')
-            changes=$(gh api "repos/$REPO/compare/dev...$SHA" --jq '[.commits[] | "- " + (.commit.message | split("\n")[0])] | join("\n")')
-            body=$(printf '## Summary\n%s\n\n## Changes\n%s\n\n## Testing\n- [x] `swift test` passed on `%s`\n- [ ] App still builds with this version (Ventus / Ventus Dev)\n\n## Release\n- [ ] Needs a new tag after merge\n' "$title" "$changes" "${SHA:0:7}")
-            url=$(gh pr create --repo "$REPO" --base dev --head "$BRANCH" --title "$title" --body "$body")
-            pr=${url##*/}
-          fi
-          echo "number=$pr" >> "$GITHUB_OUTPUT"
-
       - name: Merge
         env:
-          PR: ${{ steps.pr.outputs.number }}
+          PR: ${{ needs.open-pr.outputs.number }}
         run: |
           if gh pr view "$PR" --repo "$REPO" --json labels --jq '.labels[].name' | grep -qx no-automerge; then
             echo "#$PR has the no-automerge label; leaving it open."
