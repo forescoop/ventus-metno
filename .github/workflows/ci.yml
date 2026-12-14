@@ -60,6 +60,35 @@ jobs:
       - name: Unit tests
         run: ./gradlew testDebugUnitTest --no-daemon
 
+  core-pin:
+    name: ventus-core pin merged
+    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+      - name: Pinned ventus-core commits are in its dev branch
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          swift=$(python3 -c "import json; print(next(p['state']['revision'] for p in json.load(open('Package.resolved'))['pins'] if p['identity'] == 'ventus-core'))")
+          android=$(sed -n 's/^ventus-core=//p' android/dependencies.properties)
+          failed=0
+          for pair in "Package.resolved:$swift" "android/dependencies.properties:$android"; do
+            file=${pair%%:*}
+            sha=${pair#*:}
+            [ -z "$sha" ] || [ "$sha" = dev ] && continue
+            status=$(gh api "repos/forescoop/ventus-core/compare/$sha...dev" --jq .status 2>/dev/null || true)
+            if [ "$status" = ahead ] || [ "$status" = identical ]; then
+              echo "ok $file ${sha:0:7}"
+            else
+              echo "::error title=ventus-core not merged::$file pins ventus-core ${sha:0:7}, which is not in ventus-core dev. Merge the ventus-core PR first, then pin its dev commit."
+              failed=1
+            fi
+          done
+          exit $failed
+
   open-pr:
     name: Open PR to dev
     if: >-
@@ -96,7 +125,7 @@ jobs:
 
   automerge:
     name: Merge when CI passes
-    needs: [test, android, open-pr]
+    needs: [test, android, core-pin, open-pr]
     if: >-
       github.event_name == 'push' &&
       github.ref != 'refs/heads/main' &&
