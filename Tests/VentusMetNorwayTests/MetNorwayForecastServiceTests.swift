@@ -33,6 +33,16 @@ final class MetNorwayForecastServiceTests: XCTestCase {
         XCTAssertNil(empty ?? nil)
     }
 
+    func testFailureDescriptionsLeaveOutTheLocation() {
+        XCTAssertEqual(MetNorwayForecastService.describe(MetNorwayError.http(403)), "http(403)")
+        let timeout = URLError(.timedOut, userInfo: [NSURLErrorFailingURLStringErrorKey: "https://api.met.no/weatherapi/locationforecast/2.0/complete?lat=59.9118&lon=10.7664"])
+        let described = MetNorwayForecastService.describe(timeout)
+        XCTAssertTrue(described.contains("\(NSURLErrorTimedOut)"), described)
+        XCTAssertFalse(described.contains("59.9118"), described)
+        XCTAssertEqual(MetNorwayForecastService.preview(Data("Forbidden".utf8)), "Forbidden")
+        XCTAssertEqual(MetNorwayForecastService.preview(Data(repeating: 65, count: 500)).count, 300)
+    }
+
     func testSearchIsLeftToOtherProviders() async {
         await XCTAssertThrowsAsync(try await MetNorwayForecastService { _ in Data() }.searchPlaces("Bariloche"), MetNorwayError.searchUnavailable)
     }
