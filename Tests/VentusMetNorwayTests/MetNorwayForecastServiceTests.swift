@@ -60,6 +60,7 @@ final class MetNorwayForecastServiceTests: XCTestCase {
         XCTAssertEqual(MetNorwayForecastService.userAgent(appVersion: "4.2"), "Ventus/4.2 https://ventus.ar/support/")
     }
 
+#if DEBUG
     func testRegisteredAloneItIsTheCurrentProvider() {
         ForecastProviderRegistry.removeAllProviders()
         ForecastProviderRegistry.register(MetNorwayForecastService.option)
@@ -67,6 +68,7 @@ final class MetNorwayForecastServiceTests: XCTestCase {
         XCTAssertEqual(ForecastProviderRegistry.options.map(\.id), ["metno"])
         XCTAssertTrue(ForecastProviderRegistry.current is MetNorwayForecastService)
     }
+#endif
 
     func testEveryModelHasASummaryInEveryLanguage() {
         for language in ["en", "es", "de", "fr", "pt"] {
