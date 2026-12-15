@@ -1,4 +1,5 @@
 import Foundation
+import OSLog
 import Ventus
 
 public enum MetNorwayError: Error, Equatable {
@@ -13,6 +14,13 @@ public struct MetNorwayForecastService: ForecastProviding {
     public typealias Transport = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
 
     private let load: DataLoader
+
+    /// MET Norway failures are otherwise invisible: when other providers
+    /// succeed, the combined provider drops this provider's error and the app
+    /// only says the model has no forecast. Log why, in every build, so it
+    /// shows in Xcode and Console.app (subsystem org.forescoop.ventus,
+    /// category MetNorway).
+    static let logger = Logger(subsystem: "org.forescoop.ventus", category: "MetNorway")
 
     public init(appVersion: String = MetNorwayForecastService.appVersion, load: DataLoader? = nil) {
         self.load = load ?? Self.cachedLoader(userAgent: Self.userAgent(appVersion: appVersion))
@@ -54,16 +62,47 @@ public struct MetNorwayForecastService: ForecastProviding {
 
     private func forecastMap(at location: ForecastLocation) async throws -> [String: Any]? {
         guard let url = MetNorwayForecastTranslator.forecastURL(latitude: location.latitude, longitude: location.longitude) else {
+            Self.logger.error("No request URL for \(location.latitude, privacy: .private), \(location.longitude, privacy: .private)")
             throw MetNorwayError.invalidRequest
         }
-        return MetNorwayForecastTranslator.spotForecastMap(
-            forecast: try Self.object(from: try await load(url)),
+        let data: Data
+        do {
+            data = try await load(url)
+        } catch {
+            Self.logger.error("Request failed: \(Self.describe(error), privacy: .public) for \(url.absoluteString, privacy: .private)")
+            throw error
+        }
+        let object: [String: Any]
+        do {
+            object = try Self.object(from: data)
+        } catch {
+            Self.logger.error("Response is not JSON (\(data.count, privacy: .public) bytes): \(Self.preview(data), privacy: .public) for \(url.absoluteString, privacy: .private)")
+            throw error
+        }
+        let map = MetNorwayForecastTranslator.spotForecastMap(
+            forecast: object,
             spotID: location.spotID ?? "0",
             name: location.name,
             country: location.country,
             coordinate: (location.latitude, location.longitude),
             timeZone: location.timeZone
         )
+        if map == nil {
+            Self.logger.error("No usable forecast steps (\(data.count, privacy: .public) bytes): \(Self.preview(data), privacy: .private) for \(url.absoluteString, privacy: .private)")
+        }
+        return map
+    }
+
+    static func preview(_ data: Data, limit: Int = 300) -> String {
+        String(decoding: data.prefix(limit), as: UTF8.self)
+    }
+
+    /// The error's kind and code, without its user info, which can repeat the
+    /// request URL and so the user's location.
+    static func describe(_ error: Error) -> String {
+        if let error = error as? MetNorwayError { return "\(error)" }
+        let nsError = error as NSError
+        return "\(type(of: error)) \(nsError.domain) \(nsError.code)"
     }
 
     public static let urlSessionTransport: Transport = { request in
@@ -90,6 +129,7 @@ public struct MetNorwayForecastService: ForecastProviding {
             let (data, response) = try await retrying(delays: delays) {
                 let (data, response) = try await transport(request)
                 guard response.statusCode == 304 || (200..<300).contains(response.statusCode) else {
+                    Self.logger.error("HTTP \(response.statusCode, privacy: .public): \(Self.preview(data), privacy: .public) for \(url.absoluteString, privacy: .private)")
                     throw MetNorwayError.http(response.statusCode)
                 }
                 return (data, response)
